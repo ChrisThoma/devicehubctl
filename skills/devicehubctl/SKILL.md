@@ -40,7 +40,17 @@ devicehubctl <udid> longpress "<label or id>" [seconds]   # touch and hold, 1.2 
 devicehubctl <udid> split "<icon>" [<bundle id>]          # Duo Split View
 devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]  # real touches, 0.3 s apart
 devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]    # real drag, 0.5 s
+devicehubctl <udid> play <file|-> [--t0 <epoch>]          # timed touches on one clock
+devicehubctl <udid> adjust "<label>" up|down [times]      # step a slider by label
 ```
+
+For a recorded take, put every touch in one `play` script (`<at> <x> <y> [hold]`,
+`<at> drag x1 y1 x2 y2 [seconds [rest]]`); taps land within ~10 ms of plan. A run
+spends 2-3 s connecting before its first touch, so start it early with `--t0`.
+A scroll with `rest` 0.4 still didn't land the same twice while an app was busy;
+for controls inside a scrolled panel, scroll them on screen and use `adjust`/`tap`
+by label (2-7 s each). Context menus opened by a long press were missed by touches
+while a loop played; `tap "<item>"` by label pressed them every time (11-25).
 
 Pass an explicit UDID from `xcrun simctl list devices`. `booted` works only when
 exactly one simulator is booted.

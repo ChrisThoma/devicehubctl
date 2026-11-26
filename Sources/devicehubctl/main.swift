@@ -1025,7 +1025,7 @@ func hinge(_ udid: String, _ rest: [String]) -> Never {
   }
 }
 
-let version = "0.6.0"
+let version = "0.7.0"
 
 let usage = """
 usage: devicehubctl <udid> controls            list the device's buttons
@@ -1051,11 +1051,18 @@ usage: devicehubctl <udid> controls            list the device's buttons
        devicehubctl <udid> split <icon> [<bundle id>]
                                                open a Home Screen app in Split View,
                                                and launch another app beside it
+       devicehubctl <udid> adjust "<label>" up|down [times]
+                                               step a slider or adjustable control
        devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]
        devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]
                                                touch or drag at fractions (0-1) of
                                                the display's simctl screenshot.
                                                Several touches go 0.3 s apart
+       devicehubctl <udid> play <file|-> [--t0 <epoch>]  a timed script over one connection:
+                                               lines "<at> <x> <y> [hold]" or
+                                               "<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]",
+                                               at in seconds after the first line's
+                                               clock starts; prints when each one lands
 
 <udid> may be "booted" when exactly one simulator is booted.
 On an iPhone Duo, touches go to the live display. --display outer|inner
@@ -1080,6 +1087,64 @@ func numbers(_ from: ArraySlice<String>) -> [Double] {
   let n = from.compactMap(Double.init)
   guard n.count == from.count else { fail(usage) }
   return n
+}
+// play: every touch of a recorded take on one clock, instead of 3-4 s per run.
+if args[1] == "play" && (args.count == 3 || (args.count == 5 && args[3] == "--t0")) {
+  let device = simDevice(udid)
+  guard device.state == "Booted" else { fail("\(device.name) is \(device.state). Boot it first: xcrun simctl boot \(device.udid)") }
+  let text = args[2] == "-" ? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                            : ((try? String(contentsOfFile: args[2], encoding: .utf8)) ?? { fail("Can't read \(args[2]).") }())
+  enum Step { case tap(Double, Point, Double), drag(Double, Point, Point, Double, Double) }
+  let d = liveDisplay(device.udid, override: displayOverride)
+  func pt(_ x: Double, _ y: Double) -> Point {
+    guard (0...1).contains(x), (0...1).contains(y) else { fail("x and y are fractions of the screenshot, from 0 to 1.") }
+    return touchPoint((x, y), device.udid, on: d)
+  }
+  var steps: [Step] = []
+  for raw in text.split(separator: "\n") {
+    let w = raw.split(separator: " ").map(String.init)
+    if w.isEmpty || w[0].hasPrefix("#") { continue }
+    if w.count >= 6, w[1] == "drag" {
+      let n = numbers(w[2...].prefix(6)[...])
+      steps.append(.drag(Double(w[0]) ?? { fail("Bad time: \(raw)") }(), pt(n[0], n[1]), pt(n[2], n[3]), n.count > 4 ? n[4] : 0.5, n.count > 5 ? n[5] : 0))
+    } else {
+      let n = numbers(w[...])
+      guard n.count == 3 || n.count == 4 else { fail("Bad line: \(raw)") }
+      steps.append(.tap(n[0], pt(n[1], n[2]), n.count > 3 ? n[3] : 0.1))
+    }
+  }
+  // --t0 <epoch>: run on an earlier clock, so a take can be split around other commands.
+  let given = args.count == 5 ? Double(args[4]) : nil
+  touches(device.udid, display: digitizerTarget(d)) { send in
+    let t0 = given.map { Date(timeIntervalSince1970: $0) } ?? Date()
+    print(String(format: "start %.3f", t0.timeIntervalSince1970)); fflush(stdout)
+    func wait(_ at: Double) {
+      let gap = at - Date().timeIntervalSince(t0)
+      if gap > 0 { usleep(useconds_t(gap * 1_000_000)) }
+    }
+    for s in steps {
+      switch s {
+      case let .tap(at, p, hold):
+        wait(at)
+        print(String(format: "%.3f tap", Date().timeIntervalSince(t0))); fflush(stdout)
+        send(.start, p); usleep(useconds_t(hold * 1_000_000)); send(.end, p)
+      case let .drag(at, a, b, seconds, rest):
+        wait(at)
+        print(String(format: "%.3f drag", Date().timeIntervalSince(t0))); fflush(stdout)
+        let n = max(2, Int(seconds / 0.016))
+        send(.start, a)
+        for i in 1...n {
+          usleep(useconds_t(seconds / Double(n) * 1_000_000))
+          let t = Double(i) / Double(n)
+          send(.move, (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        }
+        // Resting before the lift leaves no fling, so a scroll lands where it was dragged to.
+        if rest > 0 { usleep(useconds_t(rest * 1_000_000)); send(.move, b) }
+        send(.end, b)
+      }
+    }
+  }
+  exit(0)
 }
 if args[1] == "touch" || args[1] == "drag" {
   let device = simDevice(udid)
@@ -1184,6 +1249,15 @@ case "type" where args.count == 3:
   type(w, target, args[2])
 case "tap" where args.count == 3:
   tap(w, target, args[2])
+case "adjust" where args.count == 4 || args.count == 5:
+  // A slider or adjustable picker, one VoiceOver step at a time (no position needed).
+  guard ["up", "down"].contains(args[3]), let times = args.count == 5 ? Int(args[4]) : 1, times > 0 else { fail(usage) }
+  let e = onScreenOrFail(w, target, args[2])
+  for i in 0..<times {
+    if i > 0 { usleep(150_000) }
+    let err = AXUIElementPerformAction(e, (args[3] == "up" ? "AXIncrement" : "AXDecrement") as CFString)
+    if err != .success && err != .cannotComplete { fail("Couldn't adjust \"\(args[2])\" (\(err.rawValue)).") }
+  }
 case "longpress" where args.count == 3 || args.count == 4:
   let seconds = args.count == 4 ? Double(args[3]) ?? -1 : 1.2
   guard seconds > 0 else { fail(usage) }

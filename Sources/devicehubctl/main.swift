@@ -560,6 +560,9 @@ func displayIsBlack(_ udid: String, _ number: Int, fresh: Bool = false) -> Bool?
 func settle(_ w: AXUIElement, _ udid: String, live want: Display, since start: Date, _ label: String) {
   let landed = waitFor(15) { displayIsBlack(udid, 1, fresh: true).map { $0 == (want == .inner) ? true : nil } ?? nil }
   guard landed != nil else { fail("Pressed \(label), but after 15 s the \(want) display still isn't the live one.") }
+  // The outer display goes black before the inner one draws, and a touch
+  // in that gap can't tell which display is live.
+  if want == .inner { _ = waitFor(10) { displayIsBlack(udid, 3, fresh: true) == false ? true : nil } }
   _ = screenElements(w, udid)
   print("\(label): \(want) display live after \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
 }
@@ -569,12 +572,18 @@ func settle(_ w: AXUIElement, _ udid: String, live want: Display, since start: D
 func liveDisplay(_ udid: String, override: Display?) -> Display {
   if let override { return override }
   guard isDuo(udid) else { return .outer }
-  let outerBlack = displayIsBlack(udid, 1), innerBlack = displayIsBlack(udid, 3)
-  switch (outerBlack, innerBlack) {
-  case (true, false): return .inner
-  case (false, true): return .outer
-  default: fail("Can't tell which of the Duo's displays is live. Pass --display outer or --display inner.")
+  // Mid-fold both displays can capture black for a moment, so look again for a few seconds.
+  var fresh = false
+  let live = waitFor(5) { () -> Display? in
+    defer { fresh = true }
+    switch (displayIsBlack(udid, 1, fresh: fresh), displayIsBlack(udid, 3, fresh: fresh)) {
+    case (true, false): return .inner
+    case (false, true): return .outer
+    default: return nil
+    }
   }
+  guard let live else { fail("Can't tell which of the Duo's displays is live. Pass --display outer or --display inner.") }
+  return live
 }
 
 // MARK: Screenshot points to touch points
@@ -582,14 +591,23 @@ func liveDisplay(_ udid: String, override: Display?) -> Display {
 // Rotations made with `rotate`, kept per simulator so touches can follow them.
 // A rotation made by hand in DeviceHub isn't seen; the screenshot's shape
 // catches most of those (see quarterTurns).
+// A record belongs to one boot: a simulator boots upright, so a record left
+// from before a reboot would turn every touch (two turns flip it 180 degrees).
+// The boot is told by the PID of the simulator's launchd_sim.
 func turnsFile(_ udid: String) -> String {
   (NSTemporaryDirectory() as NSString).appendingPathComponent("devicehubctl-turns-\(udid)")
 }
+func bootID(_ udid: String) -> String {
+  let pids = output("/usr/bin/pgrep", ["-f", "Devices/\(udid)/data/var/run/launchd_bootstrap.plist"]).text
+  return pids.split(separator: "\n").first.map(String.init) ?? ""
+}
 func recordedTurns(_ udid: String) -> Int {
-  (try? String(contentsOfFile: turnsFile(udid), encoding: .utf8)).flatMap { Int($0) } ?? 0
+  let parts = ((try? String(contentsOfFile: turnsFile(udid), encoding: .utf8)) ?? "").split(separator: " ")
+  guard let turns = parts.first.flatMap({ Int($0) }), parts.count == 2, String(parts[1]) == bootID(udid) else { return 0 }
+  return turns
 }
 func recordTurns(_ udid: String, _ turns: Int) {
-  try? String((turns % 4 + 4) % 4).write(toFile: turnsFile(udid), atomically: true, encoding: .utf8)
+  try? "\((turns % 4 + 4) % 4) \(bootID(udid))".write(toFile: turnsFile(udid), atomically: true, encoding: .utf8)
 }
 
 // Quarter turns between what a screenshot shows and the digitizer's native
@@ -1208,6 +1226,18 @@ case "press" where args.count == 3:
 case "pose" where args.count == 3:
   let labels = ["closed": "Closed", "partial": "Partially Open", "open": "Open"]
   guard let label = labels[args[2]] else { fail(usage) }
+  // Once (12-01) the window showed an ordinary iPhone's controls (Home,
+  // Screenshot, Record, Rotate Left) for a booted Duo, and it didn't come
+  // back. Not reproduced since; showing the device again is what reattach
+  // does for an empty screen tree.
+  let hasPose = { controls(w).contains { str($0, "AXDescription").caseInsensitiveCompare(label) == .orderedSame } ? true : nil }
+  if waitFor(5, hasPose) == nil {
+    reattach(w, target)
+    if waitFor(5, hasPose) == nil {
+      let have = controls(w).map { str($0, "AXDescription") }.joined(separator: ", ")
+      fail("No \"\(label)\" control in the window \"\(str(w, "AXTitle"))\", even after showing the device again. It has: \(have)")
+    }
+  }
   press(w, label)
   recordSwept(target, nil)
   settle(w, target, live: args[2] == "closed" ? .outer : .inner, since: started, label)

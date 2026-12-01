@@ -1043,7 +1043,7 @@ func hinge(_ udid: String, _ rest: [String]) -> Never {
   }
 }
 
-let version = "0.7.0"
+let version = "0.8.0"
 
 let usage = """
 usage: devicehubctl <udid> controls            list the device's buttons
@@ -1069,6 +1069,8 @@ usage: devicehubctl <udid> controls            list the device's buttons
        devicehubctl <udid> split <icon> [<bundle id>]
                                                open a Home Screen app in Split View,
                                                and launch another app beside it
+       devicehubctl <udid> resize <width> <height> [<x> <y>]
+                                               the device's DeviceHub window, in points
        devicehubctl <udid> adjust "<label>" up|down [times]
                                                step a slider or adjustable control
        devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]
@@ -1279,6 +1281,17 @@ case "type" where args.count == 3:
   type(w, target, args[2])
 case "tap" where args.count == 3:
   tap(w, target, args[2])
+case "resize" where args.count == 4 || args.count == 6:
+  // The device's window, in points (and where, with x y): a bigger window records
+  // the device at more pixels with ScreenCaptureKit.
+  guard let width = Double(args[2]), let height = Double(args[3]) else { fail(usage) }
+  if args.count == 6, let x = Double(args[4]), let y = Double(args[5]) {
+    var p = CGPoint(x: x, y: y)
+    AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+  }
+  var size = CGSize(width: width, height: height)
+  let err = AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+  if err != .success { fail("DeviceHub didn't resize the window (\(err.rawValue)).") }
 case "adjust" where args.count == 4 || args.count == 5:
   // A slider or adjustable picker, one VoiceOver step at a time (no position needed).
   guard ["up", "down"].contains(args[3]), let times = args.count == 5 ? Int(args[4]) : 1, times > 0 else { fail(usage) }

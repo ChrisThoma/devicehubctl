@@ -38,6 +38,7 @@ devicehubctl <udid> tap "<label or id>"        # tap something listed by tree
 devicehubctl <udid> type "<text>"              # type with the on-screen keyboard
 devicehubctl <udid> longpress "<label or id>" [seconds]   # touch and hold, 1.2 s
 devicehubctl <udid> split "<icon>" [<bundle id>]          # Duo Split View
+devicehubctl <udid> resize <width> <height> [<x> <y>]     # DeviceHub window size, in points
 devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]  # real touches, 0.3 s apart
 devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]    # real drag, 0.5 s
 devicehubctl <udid> play <file|-> [--t0 <epoch>]          # timed touches on one clock

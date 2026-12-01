@@ -79,6 +79,7 @@ cp .build/release/devicehubctl /usr/local/bin/
 | `devicehubctl <udid> type "<text>"` | Type into the focused field with the on-screen keyboard |
 | `devicehubctl <udid> longpress "<label or id>" [seconds]` | Touch and hold it, 1.2 seconds unless you say otherwise |
 | `devicehubctl <udid> split "<icon>" [<bundle id>]` | Open a Home Screen app in Split View, and launch another app beside it |
+| `devicehubctl <udid> resize <width> <height> [<x> <y>]` | Set the device's DeviceHub window size in points, and where it sits with x and y. A bigger window records the device at more pixels |
 | `devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]` | Touch a point, 0.1 seconds unless you say otherwise. Several points are touched in turn, 0.3 s apart |
 | `devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]` | Drag from one point to another, 0.5 seconds unless you say otherwise |
 | `devicehubctl <udid> play <file\|-> [--t0 <epoch>]` | Run a timed script of touches and drags over one connection, so they land on one clock (a separate `touch` run takes 3 to 4 s). Lines are `<at> <x> <y> [hold]` or `<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]`; `rest` holds still before the lift so a scroll doesn't fling. `--t0` starts the clock at an epoch, so a take can be split around other commands. Prints when each one lands |

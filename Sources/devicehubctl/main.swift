@@ -1166,7 +1166,7 @@ func hinge(_ udid: String, _ rest: [String]) -> Never {
   }
 }
 
-let version = "0.8.0"
+let version = "0.9.0"
 
 let usage = """
 usage: devicehubctl <udid> controls            list the device's buttons

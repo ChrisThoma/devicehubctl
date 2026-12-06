@@ -462,16 +462,26 @@ enum Phase: UInt64 { case start = 0, move = 1, end = 2 }
 // Opens the connection, runs the gesture, and waits for dtuhidd to finish it.
 // dtuhidd opens its own services on the first message and drops events that
 // arrive meanwhile, so it gets a barrier and a moment before the first touch.
-func touches(_ udid: String, display: UInt64, _ gesture: ((Phase, Point) -> Void) -> Void) {
+// send(phase, a) is one finger; send(phase, a, b) is two, b as dtuhidd's pointTwo.
+struct Sender {
+  let send: (Phase, Point, Point?) -> Void
+  func callAsFunction(_ phase: Phase, _ a: Point, _ b: Point? = nil) { send(phase, a, b) }
+}
+
+func touches(_ udid: String, display: UInt64, _ gesture: (Sender) -> Void) {
   let c = digitizerConnection(udid)
   guard barrier(c) else { fail("The simulator's touch service didn't answer.") }
   usleep(300_000)
-  gesture { phase, point in
+  gesture(Sender { phase, point, second in
     let p = xpc_dictionary_create(nil, nil, 0)
-    let pt = xpc_dictionary_create(nil, nil, 0)
-    xpc_dictionary_set_double(pt, "x", min(max(point.x, 0), 1))
-    xpc_dictionary_set_double(pt, "y", min(max(point.y, 0), 1))
-    xpc_dictionary_set_value(p, "pointOne", pt)
+    func set(_ key: String, _ point: Point) {
+      let pt = xpc_dictionary_create(nil, nil, 0)
+      xpc_dictionary_set_double(pt, "x", min(max(point.x, 0), 1))
+      xpc_dictionary_set_double(pt, "y", min(max(point.y, 0), 1))
+      xpc_dictionary_set_value(p, key, pt)
+    }
+    set("pointOne", point)
+    if let second { set("pointTwo", second) }
     xpc_dictionary_set_uint64(p, "eventType", phase.rawValue)
     xpc_dictionary_set_uint64(p, "edge", 0)
     xpc_dictionary_set_uint64(p, "target", display)
@@ -479,7 +489,7 @@ func touches(_ udid: String, display: UInt64, _ gesture: ((Phase, Point) -> Void
     let sent = DispatchSemaphore(value: 0)
     xpc_connection_send_barrier(c) { sent.signal() }
     sent.wait()
-  }
+  })
   if !barrier(c) { FileHandle.standardError.write("The touch service didn't confirm the last touch.\n".data(using: .utf8)!) }
   xpc_connection_cancel(c)
 }
@@ -503,6 +513,21 @@ func drag(_ udid: String, display: UInt64, from a: Point, to b: Point, seconds: 
       send(.move, (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
     }
     send(.end, b)
+  }
+}
+
+// Two fingers, each moving in a straight line, at the same 60 moves a second.
+func twoFinger(_ udid: String, display: UInt64, from a: (Point, Point), to b: (Point, Point), seconds: Double) {
+  func lerp(_ p: Point, _ q: Point, _ t: Double) -> Point { (p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t) }
+  touches(udid, display: display) { send in
+    let steps = max(2, Int(seconds / 0.016))
+    send(.start, a.0, a.1)
+    for i in 1...steps {
+      usleep(useconds_t(seconds / Double(steps) * 1_000_000))
+      let t = Double(i) / Double(steps)
+      send(.move, lerp(a.0, b.0, t), lerp(a.1, b.1, t))
+    }
+    send(.end, b.0, b.1)
   }
 }
 
@@ -1078,6 +1103,14 @@ usage: devicehubctl <udid> controls            list the device's buttons
                                                touch or drag at fractions (0-1) of
                                                the display's simctl screenshot.
                                                Several touches go 0.3 s apart
+       devicehubctl <udid> pinch <x> <y> <from> <to> [seconds]
+                                               two fingers centred on x y, the gap
+                                               between them going from one fraction
+                                               of the width to another: from < to
+                                               zooms in, from > to zooms out (0.6 s)
+       devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]
+                                               two fingers each moving from a to a2
+                                               and b to b2: a rotation or a pan
        devicehubctl <udid> play <file|-> [--t0 <epoch>]  a timed script over one connection:
                                                lines "<at> <x> <y> [hold]" or
                                                "<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]",
@@ -1194,6 +1227,34 @@ if args[1] == "touch" || args[1] == "drag" {
     drag(device.udid, display: digitizerTarget(d), from: touchPoint((n[0], n[1]), device.udid, on: d),
          to: touchPoint((n[2], n[3]), device.udid, on: d), seconds: n.count > 4 ? n[4] : 0.5)
   }
+  exit(0)
+}
+
+// pinch: two fingers level with each other, centred on x y, going from one gap
+// to another (fractions of the screenshot's width). twofinger: any two-finger
+// move, for a rotation or a two-finger pan.
+if args[1] == "pinch" || args[1] == "twofinger" {
+  let device = simDevice(udid)
+  guard device.state == "Booted" else { fail("\(device.name) is \(device.state). Boot it first: xcrun simctl boot \(device.udid)") }
+  let n = numbers(args[2...])
+  let count = args[1] == "pinch" ? 4 : 8
+  guard n.count == count || n.count == count + 1 else { fail(usage) }
+  let seconds = n.count > count ? n[count] : 0.6
+  var shot: [Double]
+  if args[1] == "pinch" {
+    let (x, y, from, to) = (n[0], n[1], n[2], n[3])
+    guard from > 0, to > 0 else { fail("The gaps between the fingers have to be above 0.") }
+    shot = [x - from / 2, y, x + from / 2, y, x - to / 2, y, x + to / 2, y]
+  } else {
+    shot = Array(n.prefix(8))
+  }
+  guard shot.allSatisfy({ (0...1).contains($0) }) else {
+    fail(args[1] == "pinch" ? "Both fingers have to stay on the screen: x plus or minus half a gap has to be between 0 and 1."
+                            : "x and y are fractions of the screenshot, from 0 to 1.")
+  }
+  let d = liveDisplay(device.udid, override: displayOverride)
+  let p = stride(from: 0, to: 8, by: 2).map { touchPoint((shot[$0], shot[$0 + 1]), device.udid, on: d) }
+  twoFinger(device.udid, display: digitizerTarget(d), from: (p[0], p[1]), to: (p[2], p[3]), seconds: seconds)
   exit(0)
 }
 

@@ -41,6 +41,8 @@ devicehubctl <udid> split "<icon>" [<bundle id>]          # Duo Split View
 devicehubctl <udid> resize <width> <height> [<x> <y>]     # DeviceHub window size, in points
 devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]  # real touches, 0.3 s apart
 devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]    # real drag, 0.5 s
+devicehubctl <udid> pinch <x> <y> <from> <to> [seconds]  # two fingers, gap from->to (fractions of width); from<to zooms in
+devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]  # two-finger pan or rotation
 devicehubctl <udid> play <file|-> [--t0 <epoch>]          # timed touches on one clock
 devicehubctl <udid> adjust "<label>" up|down [times]      # step a slider by label
 ```
@@ -158,7 +160,8 @@ digitizer service, on the Duo's inner display too.
 - Some devices offer only Rotate Left (the iPhone SE 3rd generation on iOS
   26.5). There `rotate` presses it three times per turn, so `rotate` still
   means 90° right everywhere.
-- Single finger only. No pinch.
+- Two fingers at most: `pinch` and `twofinger`. No three-finger gestures. A pinch
+  sent while a page is still loading can be ignored; wait for it to settle.
 
 ## Split View on a Duo
 

@@ -82,6 +82,8 @@ cp .build/release/devicehubctl /usr/local/bin/
 | `devicehubctl <udid> resize <width> <height> [<x> <y>]` | Set the device's DeviceHub window size in points, and where it sits with x and y. A bigger window records the device at more pixels |
 | `devicehubctl <udid> touch <x> <y> [<x> <y> ...] [seconds]` | Touch a point, 0.1 seconds unless you say otherwise. Several points are touched in turn, 0.3 s apart |
 | `devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]` | Drag from one point to another, 0.5 seconds unless you say otherwise |
+| `devicehubctl <udid> pinch <x> <y> <from> <to> [seconds]` | Pinch with two fingers level with each other, centred on `x y`. The gap between them goes from `from` to `to`, as fractions of the screenshot's width: `pinch 0.5 0.5 0.1 0.5` zooms in, `pinch 0.5 0.5 0.5 0.1` zooms out. 0.6 seconds unless you say otherwise |
+| `devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]` | Two fingers, one moving from `a` to `a2` and the other from `b` to `b2`, in straight lines over the same time: a two-finger pan, or a rotation (`twofinger 0.25 0.4 0.55 0.4 0.4 0.3 0.4 0.5` turns about 90° clockwise) |
 | `devicehubctl <udid> play <file\|-> [--t0 <epoch>]` | Run a timed script of touches and drags over one connection, so they land on one clock (a separate `touch` run takes 3 to 4 s). Lines are `<at> <x> <y> [hold]` or `<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]`; `rest` holds still before the lift so a scroll doesn't fling. `--t0` starts the clock at an epoch, so a take can be split around other commands. Prints when each one lands |
 | `devicehubctl <udid> adjust "<label>" up\|down [times]` | Step a slider or adjustable control by its label, one VoiceOver step at a time |
 
@@ -255,8 +257,10 @@ Split View closes.
 - **Navigation bar buttons aren't in `tree`.** Edit, Done, Close and Cancel in
   a sheet's or popover's bar never reach DeviceHub's accessibility tree. Touch
   them at their place in a screenshot.
-- **One finger.** `touch`, `drag` and `longpress` send a single touch. There's
-  no pinch or two-finger gesture.
+- **Two fingers at most.** `pinch` and `twofinger` send two touches; everything
+  else sends one. dtuhidd's digitizer message has room for two points, no more.
+  Each finger of `twofinger` moves in a straight line, so a rotation's fingers
+  cut across the circle rather than following it.
 - **Rotation is checked on some turns.** Touches were checked on the outer
   display at 0, 1 and 3 turns and on the inner display at 0 and 1. Upside down
   hasn't been checked.

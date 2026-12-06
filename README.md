@@ -86,7 +86,10 @@ cp .build/release/devicehubctl /usr/local/bin/
 | `devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]` | Two fingers, one moving from `a` to `a2` and the other from `b` to `b2`, in straight lines over the same time: a two-finger pan, or a rotation (`twofinger 0.25 0.4 0.55 0.4 0.4 0.3 0.4 0.5` turns about 90° clockwise) |
 | `devicehubctl <udid> fingers <n> tap <x> <y> [times]` | Tap with 1 to 10 fingers at once, in a row 60 points apart centred on `x y`. `times` taps up to 5 times, 0.25 s apart. `fingers 3 tap 0.5 0.6` with a text field focused opens iOS's Undo/Cut/Copy/Paste bar |
 | `devicehubctl <udid> fingers <n> swipe <x1> <y1> <x2> <y2> [seconds]` | Swipe a row of fingers together from one centre to another, 0.4 seconds unless you say otherwise |
-| `devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds]` | Fingers evenly round a circle centred on `x y`, its width going from `from` to `to` as fractions of the screenshot's width: a three-finger pinch, or a five-finger one. 0.6 seconds unless you say otherwise |
+| `devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds [degrees]]` | Fingers evenly round a circle centred on `x y`, its width going from `from` to `to` as fractions of the screenshot's width: a three-finger pinch, or a five-finger one. With `degrees` the circle turns clockwise as it grows, so the fingers spiral. 0.6 seconds unless you say otherwise |
+| `devicehubctl <udid> fingers <n> rotate <x> <y> <width> <degrees> [seconds]` | Fingers round a circle `width` wide, travelling along it by `degrees` clockwise (negative turns the other way). The gap between them holds, so an app sees a rotation with a scale of 1. 0.8 seconds unless you say otherwise |
+| `devicehubctl <udid> fingers path "<x,y x,y ...>" ["<x,y ...>" ...] [seconds]` | One quoted list of waypoints per finger, 1 to 10 fingers. Each finger follows a smooth curve through its points at an even speed, and all of them start and lift together. With one finger it's a curved drag. 0.8 seconds unless you say otherwise |
+| `devicehubctl <udid> fingers script <file\|->` | Any motion as frames, one per line: `<seconds> x y [x y ...]`. The fingers go down at the first line and lift at the last, and every line has the same number of them. Generate it from a script for a signature, a spiral or a recorded gesture |
 | `devicehubctl <udid> play <file\|-> [--t0 <epoch>]` | Run a timed script of touches and drags over one connection, so they land on one clock (a separate `touch` run takes 3 to 4 s). Lines are `<at> <x> <y> [hold]` or `<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]`; `rest` holds still before the lift so a scroll doesn't fling. `--t0` starts the clock at an epoch, so a take can be split around other commands. Prints when each one lands |
 | `devicehubctl <udid> adjust "<label>" up\|down [times]` | Step a slider or adjustable control by its label, one VoiceOver step at a time |
 
@@ -270,9 +273,10 @@ Split View closes.
 - **Navigation bar buttons aren't in `tree`.** Edit, Done, Close and Cancel in
   a sheet's or popover's bar never reach DeviceHub's accessibility tree. Touch
   them at their place in a screenshot.
-- **Straight lines only.** Each finger of `twofinger` and `fingers` moves in a
-  straight line, so a rotation's fingers cut across the circle rather than
-  following it, and `fingers` has no rotation of its own yet.
+- **`twofinger` moves in straight lines.** For a rotation that follows the
+  circle, use `fingers 2 rotate`; for curves, `fingers path` or `fingers script`.
+- **The fingers of one `fingers` run go down and lift together.** A gesture
+  where one finger lands after another needs separate runs.
 - **`fingers` is checked on iOS 27.1.** It relies on dtuhidd's touchscreen
   services being named after the display they belong to (`LCD`, and `LCD-1` for
   the Duo's inner display). If a runtime names them differently, it stops with

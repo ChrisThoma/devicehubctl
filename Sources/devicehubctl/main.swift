@@ -1211,11 +1211,20 @@ usage: devicehubctl <udid> controls            list the device's buttons
                                                and b to b2: a rotation or a pan
        devicehubctl <udid> fingers <n> tap <x> <y> [times]
        devicehubctl <udid> fingers <n> swipe <x1> <y1> <x2> <y2> [seconds]
-       devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds]
+       devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds [degrees]]
+       devicehubctl <udid> fingers <n> rotate <x> <y> <width> <degrees> [seconds]
                                                1 to 10 fingers at once: a row 60
                                                points apart for tap and swipe, a
-                                               circle from one width to another
-                                               (fractions of the width) for pinch
+                                               circle (widths are fractions of the
+                                               width) for pinch and rotate; degrees
+                                               turn it clockwise along the circle
+       devicehubctl <udid> fingers path "<x,y x,y ...>" ["<x,y ...>" ...] [seconds]
+                                               each quoted list is one finger's
+                                               waypoints; it follows a smooth curve
+                                               through them at an even speed (0.8 s)
+       devicehubctl <udid> fingers script <file|->
+                                               lines "<seconds> x y [x y ...]": down
+                                               at the first line, up at the last
        devicehubctl <udid> play <file|-> [--t0 <epoch>]  a timed script over one connection:
                                                lines "<at> <x> <y> [hold]" or
                                                "<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]",
@@ -1364,12 +1373,48 @@ if args[1] == "pinch" || args[1] == "twofinger" {
 }
 
 // fingers <n> tap|swipe|pinch: three or more fingers at once, through the touch helper.
+// A smooth curve through waypoints (Catmull-Rom), walked at an even speed:
+// position by distance travelled in pixels, so a short hop and a long sweep
+// in one path aren't drawn at the same pace.
+func curve(_ waypoints: [Point], pixels: CGSize) -> (Double) -> Point {
+  guard waypoints.count > 1 else { return { _ in waypoints[0] } }
+  let w = Double(pixels.width), h = Double(pixels.height)
+  let p = [waypoints[0]] + waypoints + [waypoints[waypoints.count - 1]]
+  var dense: [Point] = []
+  for i in 1..<(p.count - 2) {
+    for k in 0..<40 {
+      let t = Double(k) / 40, t2 = t * t, t3 = t2 * t
+      func c(_ a: Double, _ b: Double, _ e: Double, _ f: Double) -> Double {
+        0.5 * (2 * b + (e - a) * t + (2 * a - 5 * b + 4 * e - f) * t2 + (3 * b - a - 3 * e + f) * t3)
+      }
+      dense.append((c(p[i - 1].x, p[i].x, p[i + 1].x, p[i + 2].x), c(p[i - 1].y, p[i].y, p[i + 1].y, p[i + 2].y)))
+    }
+  }
+  dense.append(waypoints[waypoints.count - 1])
+  var walked = [0.0]
+  for i in 1..<dense.count {
+    walked.append(walked[i - 1] + hypot((dense[i].x - dense[i - 1].x) * w, (dense[i].y - dense[i - 1].y) * h))
+  }
+  let total = max(walked[walked.count - 1], 1e-9)
+  return { t in
+    let want = min(max(t, 0), 1) * total
+    var i = 1
+    while i < walked.count - 1 && walked[i] < want { i += 1 }
+    let span = walked[i] - walked[i - 1]
+    let f = span > 0 ? (want - walked[i - 1]) / span : 0
+    return (dense[i - 1].x + (dense[i].x - dense[i - 1].x) * f, dense[i - 1].y + (dense[i].y - dense[i - 1].y) * f)
+  }
+}
+
+// fingers <n> tap|swipe|pinch|rotate, fingers path, fingers script: any number of
+// fingers along any path, through the touch helper.
 if args[1] == "fingers" && args.count >= 4 {
   let device = simDevice(udid)
   guard device.state == "Booted" else { fail("\(device.name) is \(device.state). Boot it first: xcrun simctl boot \(device.udid)") }
-  guard let count = Int(args[2]), (1...10).contains(count) else { fail("fingers takes 1 to 10 fingers.") }
-  let kind = args[3]
-  let n = numbers(args[4...])
+  let named = args[2] == "path" || args[2] == "script"
+  let count = named ? 0 : (Int(args[2]) ?? 0)
+  guard named || (1...10).contains(count) else { fail("fingers takes 1 to 10 fingers.") }
+  let kind = named ? args[2] : args[3]
   let d = liveDisplay(device.udid, override: displayOverride)
   guard let size = screenshot(device.udid, screenshotNumber(d))?.size else { fail("Couldn't take a screenshot of the display.") }
   // Fingers 60 points apart (180 pixels at 3x), as fractions of the screenshot.
@@ -1378,44 +1423,91 @@ if args[1] == "fingers" && args.count >= 4 {
   func row(_ x: Double, _ y: Double) -> [Point] {
     (0..<count).map { (x + (Double($0) - Double(count - 1) / 2) * gap, y) }
   }
-  func ring(_ x: Double, _ y: Double, _ across: Double) -> [Point] {
-    // Evenly round a circle `across` wide, the first finger on the left: two make a level pinch.
+  // Evenly round a circle `across` wide (a fraction of the width), the first finger
+  // on the left, turned `degrees` clockwise: two unturned make a level pinch.
+  func ring(_ x: Double, _ y: Double, _ across: Double, turned degrees: Double = 0) -> [Point] {
     (0..<count).map { i in
-      let a = Double.pi + 2 * Double.pi * Double(i) / Double(count)
+      let a = Double.pi + 2 * Double.pi * Double(i) / Double(count) + degrees * Double.pi / 180
       return (x + across / 2 * cos(a), y + across / 2 * sin(a) * aspect)
     }
   }
   var steps: [(at: Double, phase: Phase, points: [Point])] = []
-  var shapes: [[Point]] = []
-  func moves(_ from: [Point], _ to: [Point], at start: Double, seconds: Double) {
+  // Down at where(0), 60 moves a second along where(t), up at where(1).
+  func motion(seconds: Double, _ where_: (Double) -> [Point]) {
     let frames = max(2, Int(seconds / 0.016))
-    steps.append((start, .start, from))
-    for i in 1...frames {
-      let t = Double(i) / Double(frames)
-      steps.append((start + seconds * t, .move, zip(from, to).map { (a, b) in (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }))
-    }
-    steps.append((start + seconds + 0.016, .end, to))
-    shapes += [from, to]
+    steps.append((0, .start, where_(0)))
+    for i in 1...frames { steps.append((seconds * Double(i) / Double(frames), .move, where_(Double(i) / Double(frames)))) }
+    steps.append((seconds + 0.016, .end, where_(1)))
   }
+  func lerp(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
   switch kind {
-  case "tap" where n.count == 2 || n.count == 3:
+  case "tap":
+    let n = numbers(args[4...])
+    guard n.count == 2 || n.count == 3 else { fail(usage) }
     let times = n.count > 2 ? Int(n[2]) : 1
     guard (1...5).contains(times) else { fail("tap takes 1 to 5 taps.") }
     let at = row(n[0], n[1])
-    shapes = [at]
     for i in 0..<times {
       let t = Double(i) * 0.25
       steps += [(t, .start, at), (t + 0.08, .end, at)]
     }
-  case "swipe" where n.count == 4 || n.count == 5:
-    moves(row(n[0], n[1]), row(n[2], n[3]), at: 0, seconds: n.count > 4 ? n[4] : 0.4)
-  case "pinch" where n.count == 4 || n.count == 5:
+  case "swipe":
+    let n = numbers(args[4...])
+    guard n.count == 4 || n.count == 5 else { fail(usage) }
+    motion(seconds: n.count > 4 ? n[4] : 0.4) { t in row(lerp(n[0], n[2], t), lerp(n[1], n[3], t)) }
+  case "pinch":
+    // x y from to [seconds [degrees]]: with degrees, the circle turns as it grows, a spiral.
+    let n = numbers(args[4...])
+    guard (4...6).contains(n.count) else { fail(usage) }
     guard n[2] > 0, n[3] > 0 else { fail("The circle's sizes have to be above 0.") }
-    moves(ring(n[0], n[1], n[2]), ring(n[0], n[1], n[3]), at: 0, seconds: n.count > 4 ? n[4] : 0.6)
+    let degrees = n.count > 5 ? n[5] : 0
+    motion(seconds: n.count > 4 ? n[4] : 0.6) { t in ring(n[0], n[1], lerp(n[2], n[3], t), turned: degrees * t) }
+  case "rotate":
+    // x y width degrees [seconds]: the fingers go round the circle itself, so their gap holds.
+    let n = numbers(args[4...])
+    guard n.count == 4 || n.count == 5 else { fail(usage) }
+    guard n[2] > 0 else { fail("The circle's size has to be above 0.") }
+    motion(seconds: n.count > 4 ? n[4] : 0.8) { t in ring(n[0], n[1], n[2], turned: n[3] * t) }
+  case "path":
+    // path "<x,y x,y ...>" ["<x,y ...>" ...] [seconds]: one quoted list per finger.
+    var lists = Array(args[3...])
+    let seconds = lists.last.flatMap(Double.init).map { s -> Double in lists.removeLast(); return s } ?? 0.8
+    guard (1...10).contains(lists.count) else { fail("path takes 1 to 10 fingers, one quoted list of x,y points each.") }
+    let paths = lists.map { list -> (Double) -> Point in
+      let pts = list.split(separator: " ").map { pair -> Point in
+        let xy = pair.split(separator: ",").compactMap { Double($0) }
+        guard xy.count == 2 else { fail("Bad point \"\(pair)\": write each as x,y, like 0.2,0.5") }
+        return (xy[0], xy[1])
+      }
+      guard !pts.isEmpty else { fail("Each finger needs at least one point.") }
+      return curve(pts, pixels: size)
+    }
+    motion(seconds: seconds) { t in paths.map { $0(t) } }
+  case "script":
+    // script <file|->: lines "<seconds> x y [x y ...]", the same number of fingers on
+    // every line; down at the first, up at the last.
+    guard args.count == 4 else { fail(usage) }
+    let text = args[3] == "-" ? String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                              : ((try? String(contentsOfFile: args[3], encoding: .utf8)) ?? { fail("Can't read \(args[3]).") }())
+    let frames = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+      .map { line -> [Double] in
+        let v = line.split(separator: " ").compactMap { Double($0) }
+        guard v.count >= 3, v.count % 2 == 1 else { fail("Bad line: \(line)") }
+        return v
+      }
+    guard frames.count >= 2 else { fail("A script needs at least two lines: where the fingers go down and where they lift.") }
+    guard Set(frames.map(\.count)).count == 1 else { fail("Every line needs the same number of fingers.") }
+    guard frames.count * frames[0].count < 60_000 else { fail("That script is too long for one run. Split it.") }
+    guard zip(frames, frames.dropFirst()).allSatisfy({ $0[0] <= $1[0] }) else { fail("Times have to go up line by line.") }
+    for (i, f) in frames.enumerated() {
+      let pts = stride(from: 1, to: f.count, by: 2).map { (f[$0], f[$0 + 1]) }
+      steps.append((f[0] - frames[0][0], i == 0 ? .start : (i == frames.count - 1 ? .end : .move), pts))
+    }
   default:
     fail(usage)
   }
-  guard shapes.joined().allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else {
+  guard steps.flatMap(\.points).allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else {
     fail("Every finger has to stay on the screen. Move the centre in, or make the gesture smaller.")
   }
   let toDigitizer = touchPoints(device.udid, on: d)

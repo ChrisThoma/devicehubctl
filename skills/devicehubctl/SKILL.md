@@ -45,7 +45,10 @@ devicehubctl <udid> pinch <x> <y> <from> <to> [seconds]  # two fingers, gap from
 devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]  # two-finger pan or rotation
 devicehubctl <udid> fingers <n> tap <x> <y> [times]       # 1-10 fingers in a row, 60 pt apart
 devicehubctl <udid> fingers <n> swipe <x1> <y1> <x2> <y2> [seconds]   # row of fingers swiping together
-devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds]   # fingers round a circle, width from->to
+devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds [degrees]]   # circle width from->to; degrees spirals it
+devicehubctl <udid> fingers <n> rotate <x> <y> <width> <degrees> [seconds]       # fingers travel round the circle
+devicehubctl <udid> fingers path "<x,y x,y ...>" ["<x,y ...>" ...] [seconds]      # smooth curve per finger (1 finger = curved drag)
+devicehubctl <udid> fingers script <file|->                                       # frames "<seconds> x y [x y ...]", any motion
 devicehubctl <udid> play <file|-> [--t0 <epoch>]          # timed touches on one clock
 devicehubctl <udid> adjust "<label>" up|down [times]      # step a slider by label
 ```

@@ -652,10 +652,15 @@ func quarterTurns(_ udid: String, _ d: Display) -> Int {
 // A point as fractions of the display's screenshot, as saved, to the
 // digitizer's frame. Checked on the outer display at 0, 1 and 3 turns and on
 // the inner display at 0 and 1.
-func touchPoint(_ p: Point, _ udid: String, on d: Display) -> Point {
-  var p = p
-  for _ in 0..<quarterTurns(udid, d) { p = (p.y, 1 - p.x) }
-  return p
+func touchPoint(_ p: Point, _ udid: String, on d: Display) -> Point { touchPoints(udid, on: d)(p) }
+// The same, with the turns worked out once: finding them runs pgrep.
+func touchPoints(_ udid: String, on d: Display) -> (Point) -> Point {
+  let turns = quarterTurns(udid, d)
+  return { p in
+    var p = p
+    for _ in 0..<turns { p = (p.y, 1 - p.x) }
+    return p
+  }
 }
 
 func frame(_ e: AXUIElement) -> CGRect? {
@@ -924,28 +929,121 @@ int main(int argc, char **argv) { @autoreleasepool {
 """#
 
 // The helper, built on first use and kept per source version.
-func hingeHelper() -> String {
-  let hash = hingeHelperSource.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
+// MARK: More than two fingers
+
+// dtuhidd's digitizer message carries two points at most. Past two, a helper
+// inside the simulator builds the touch itself: one IOHIDEvent per finger under
+// a hand event, dispatched as the display's own touchscreen (dtuhidd's
+// "CoreDevice touchscreen(<display id>)" service), so backboardd routes and maps
+// it exactly as it does dtuhidd's touches. Points are in the same frame.
+let touchHelperSource = #"""
+#import <Foundation/Foundation.h>
+#import <dlfcn.h>
+#import <mach/mach_time.h>
+typedef void *Ref;
+static void *IOKit;
+static void *sym(const char *name) {
+  void *s = dlsym(IOKit, name);
+  if (!s) { fprintf(stderr, "IOKit has no %s\n", name); exit(3); }
+  return s;
+}
+// touch <display name> <steps>: steps are "<seconds> <s|m|e> x y [x y ...]" joined by ";",
+// at seconds from the start, s/m/e for down, move and up, points 0-1 in the digitizer's frame.
+int main(int argc, char **argv) { @autoreleasepool {
+  if (argc != 3) { fprintf(stderr, "usage: touch-helper <display> <steps>\n"); return 2; }
+  IOKit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+  dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW);
+  NSString *displayID = nil;
+  for (id d in [NSClassFromString(@"CADisplay") valueForKey:@"displays"])
+    if ([[d valueForKey:@"name"] isEqual:@(argv[1])]) displayID = [d valueForKey:@"uniqueId"];
+  if (!displayID) { fprintf(stderr, "No display named %s.\n", argv[1]); return 4; }
+  Ref (*createClient)(CFAllocatorRef, int, CFDictionaryRef) = sym("IOHIDEventSystemClientCreateWithType");
+  CFArrayRef (*copyServices)(Ref) = sym("IOHIDEventSystemClientCopyServices");
+  CFTypeRef (*copyProperty)(Ref, CFStringRef) = sym("IOHIDServiceClientCopyProperty");
+  CFTypeRef (*registryID)(Ref) = sym("IOHIDServiceClientGetRegistryID");
+  Ref (*hand)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, double, double, double, double, double, Boolean, Boolean, uint32_t) = sym("IOHIDEventCreateDigitizerEvent");
+  Ref (*finger)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_t, double, double, double, double, double, Boolean, Boolean, uint32_t) = sym("IOHIDEventCreateDigitizerFingerEvent");
+  void (*append)(Ref, Ref, uint32_t) = sym("IOHIDEventAppendEvent");
+  void (*setSender)(Ref, uint64_t) = sym("IOHIDEventSetSenderID");
+  void (*setInteger)(Ref, uint32_t, long) = sym("IOHIDEventSetIntegerValue");
+  void (*dispatch)(Ref, Ref) = sym("IOHIDEventSystemClientDispatchEvent");
+  Ref client = createClient(kCFAllocatorDefault, 1, NULL);  // admin
+  if (!client) { fprintf(stderr, "Couldn't open the HID event system.\n"); return 5; }
+  NSString *product = [NSString stringWithFormat:@"CoreDevice touchscreen(%@)", displayID];
+  uint64_t sender = 0;
+  for (id service in CFBridgingRelease(copyServices(client))) {
+    NSString *name = CFBridgingRelease(copyProperty((__bridge Ref)service, CFSTR("Product")));
+    if ([name isEqual:product]) sender = [(__bridge NSNumber *)registryID((__bridge Ref)service) unsignedLongLongValue];
+  }
+  if (!sender) { fprintf(stderr, "No touchscreen for display %s (%s).\n", argv[1], displayID.UTF8String); return 4; }
+  mach_timebase_info_data_t base; mach_timebase_info(&base);
+  uint64_t t0 = mach_absolute_time();
+  for (NSString *step in [@(argv[2]) componentsSeparatedByString:@";"]) {
+    NSArray<NSString *> *w = [step componentsSeparatedByString:@" "];
+    if (w.count < 4) continue;
+    uint64_t at = t0 + (uint64_t)([w[0] doubleValue] * 1e9 * base.denom / base.numer);
+    mach_wait_until(at);
+    char phase = [w[1] characterAtIndex:0];
+    Boolean down = phase != 'e';
+    uint32_t mask = phase == 'm' ? 4 : 3;  // Position, or Range|Touch
+    uint64_t now = mach_absolute_time();
+    Ref event = hand(kCFAllocatorDefault, now, 3, 0, 0, mask, 0, 0, 0, 0, 0, 0, down, down, 0);
+    setInteger(event, (11 << 16) | 25, 1);  // DisplayIntegrated
+    for (NSUInteger i = 2; i + 1 < w.count; i += 2) {
+      uint32_t n = (uint32_t)(i / 2);
+      Ref f = finger(kCFAllocatorDefault, now, n, n + 1, mask, [w[i] doubleValue], [w[i + 1] doubleValue], 0, down ? 1 : 0, 0, down, down, 0);
+      append(event, f, 0);
+      CFRelease(f);
+    }
+    setSender(event, sender);
+    dispatch(client, event);
+    CFRelease(event);
+  }
+  usleep(100000);
+} return 0; }
+"""#
+
+// Plays timed steps of several fingers, each step's points already in the digitizer's frame.
+func fingerSteps(_ udid: String, _ d: Display, _ steps: [(at: Double, phase: Phase, points: [Point])]) {
+  let helper = simHelper("touch", touchHelperSource, entitlements: ["com.apple.private.hid.client.admin",
+                                                                    "com.apple.private.hid.client.event-dispatch"],
+                         frameworks: ["QuartzCore"])
+  let text = steps.map { s in
+    ([String(format: "%.4f", s.at), ["s", "m", "e"][Int(s.phase.rawValue)]]
+     + s.points.flatMap { [String(format: "%.5f", min(max($0.x, 0), 1)), String(format: "%.5f", min(max($0.y, 0), 1))] }).joined(separator: " ")
+  }.joined(separator: ";")
+  let run = output("/usr/bin/xcrun", ["simctl", "spawn", udid, helper, d == .inner ? "LCD-1" : "LCD", text])
+  guard run.status == 0 else { fail("The touch helper failed: \(run.text.trimmingCharacters(in: .whitespacesAndNewlines))") }
+}
+
+// Helpers that run inside the simulator, built with the simulator SDK on first
+// use, signed ad hoc with the entitlements they need, and kept per source version.
+func simHelper(_ name: String, _ source: String, entitlements: [String], frameworks: [String] = []) -> String {
+  let hash = source.utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
   let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Caches/devicehubctl")
-  let path = (dir as NSString).appendingPathComponent("hinge-helper-" + String(hash, radix: 16))
+  let path = (dir as NSString).appendingPathComponent("\(name)-helper-" + String(hash, radix: 16))
   if FileManager.default.isExecutableFile(atPath: path) { return path }
   try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-  let source = path + ".m", entitlements = path + ".plist", building = path + ".\(getpid())"
-  defer { for f in [source, entitlements, building] { try? FileManager.default.removeItem(atPath: f) } }
+  let sourceFile = path + ".m", entitlementsFile = path + ".plist", building = path + ".\(getpid())"
+  defer { for f in [sourceFile, entitlementsFile, building] { try? FileManager.default.removeItem(atPath: f) } }
   let plist = """
   <?xml version="1.0" encoding="UTF-8"?>
   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-  <plist version="1.0"><dict><key>com.apple.springboard.sbdisplay.service</key><true/></dict></plist>
+  <plist version="1.0"><dict>\(entitlements.map { "<key>\($0)</key><true/>" }.joined())</dict></plist>
   """
-  try? hingeHelperSource.write(toFile: source, atomically: true, encoding: .utf8)
-  try? plist.write(toFile: entitlements, atomically: true, encoding: .utf8)
+  try? source.write(toFile: sourceFile, atomically: true, encoding: .utf8)
+  try? plist.write(toFile: entitlementsFile, atomically: true, encoding: .utf8)
   let built = output("/usr/bin/xcrun", ["--sdk", "iphonesimulator", "clang", "-fobjc-arc", "-arch", "arm64",
-                                        "-mios-simulator-version-min=27.1", "-framework", "Foundation",
-                                        "-Wl,-sectcreate,__TEXT,__entitlements," + entitlements, source, "-o", building])
-  guard built.status == 0 else { fail("Couldn't build the hinge helper:\n\(built.text)") }
-  guard output("/usr/bin/codesign", ["-s", "-", "-f", building]).status == 0 else { fail("Couldn't sign the hinge helper.") }
+                                        "-mios-simulator-version-min=27.1"] + (["Foundation"] + frameworks).flatMap { ["-framework", $0] }
+                                        + ["-Wl,-sectcreate,__TEXT,__entitlements," + entitlementsFile, sourceFile, "-o", building])
+  guard built.status == 0 else { fail("Couldn't build the \(name) helper:\n\(built.text)") }
+  guard output("/usr/bin/codesign", ["-s", "-", "-f", building]).status == 0 else { fail("Couldn't sign the \(name) helper.") }
   try? FileManager.default.moveItem(atPath: building, toPath: path)
   return path
+}
+
+func hingeHelper() -> String {
+  simHelper("hinge", hingeHelperSource, entitlements: ["com.apple.springboard.sbdisplay.service"])
 }
 
 func runHingeHelper(_ udid: String, _ arguments: [String]) -> Int32 {
@@ -1111,6 +1209,13 @@ usage: devicehubctl <udid> controls            list the device's buttons
        devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]
                                                two fingers each moving from a to a2
                                                and b to b2: a rotation or a pan
+       devicehubctl <udid> fingers <n> tap <x> <y> [times]
+       devicehubctl <udid> fingers <n> swipe <x1> <y1> <x2> <y2> [seconds]
+       devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds]
+                                               1 to 10 fingers at once: a row 60
+                                               points apart for tap and swipe, a
+                                               circle from one width to another
+                                               (fractions of the width) for pinch
        devicehubctl <udid> play <file|-> [--t0 <epoch>]  a timed script over one connection:
                                                lines "<at> <x> <y> [hold]" or
                                                "<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]",
@@ -1255,6 +1360,66 @@ if args[1] == "pinch" || args[1] == "twofinger" {
   let d = liveDisplay(device.udid, override: displayOverride)
   let p = stride(from: 0, to: 8, by: 2).map { touchPoint((shot[$0], shot[$0 + 1]), device.udid, on: d) }
   twoFinger(device.udid, display: digitizerTarget(d), from: (p[0], p[1]), to: (p[2], p[3]), seconds: seconds)
+  exit(0)
+}
+
+// fingers <n> tap|swipe|pinch: three or more fingers at once, through the touch helper.
+if args[1] == "fingers" && args.count >= 4 {
+  let device = simDevice(udid)
+  guard device.state == "Booted" else { fail("\(device.name) is \(device.state). Boot it first: xcrun simctl boot \(device.udid)") }
+  guard let count = Int(args[2]), (1...10).contains(count) else { fail("fingers takes 1 to 10 fingers.") }
+  let kind = args[3]
+  let n = numbers(args[4...])
+  let d = liveDisplay(device.udid, override: displayOverride)
+  guard let size = screenshot(device.udid, screenshotNumber(d))?.size else { fail("Couldn't take a screenshot of the display.") }
+  // Fingers 60 points apart (180 pixels at 3x), as fractions of the screenshot.
+  let gap = 180 / Double(size.width)
+  let aspect = Double(size.width) / Double(size.height)
+  func row(_ x: Double, _ y: Double) -> [Point] {
+    (0..<count).map { (x + (Double($0) - Double(count - 1) / 2) * gap, y) }
+  }
+  func ring(_ x: Double, _ y: Double, _ across: Double) -> [Point] {
+    // Evenly round a circle `across` wide, the first finger on the left: two make a level pinch.
+    (0..<count).map { i in
+      let a = Double.pi + 2 * Double.pi * Double(i) / Double(count)
+      return (x + across / 2 * cos(a), y + across / 2 * sin(a) * aspect)
+    }
+  }
+  var steps: [(at: Double, phase: Phase, points: [Point])] = []
+  var shapes: [[Point]] = []
+  func moves(_ from: [Point], _ to: [Point], at start: Double, seconds: Double) {
+    let frames = max(2, Int(seconds / 0.016))
+    steps.append((start, .start, from))
+    for i in 1...frames {
+      let t = Double(i) / Double(frames)
+      steps.append((start + seconds * t, .move, zip(from, to).map { (a, b) in (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t) }))
+    }
+    steps.append((start + seconds + 0.016, .end, to))
+    shapes += [from, to]
+  }
+  switch kind {
+  case "tap" where n.count == 2 || n.count == 3:
+    let times = n.count > 2 ? Int(n[2]) : 1
+    guard (1...5).contains(times) else { fail("tap takes 1 to 5 taps.") }
+    let at = row(n[0], n[1])
+    shapes = [at]
+    for i in 0..<times {
+      let t = Double(i) * 0.25
+      steps += [(t, .start, at), (t + 0.08, .end, at)]
+    }
+  case "swipe" where n.count == 4 || n.count == 5:
+    moves(row(n[0], n[1]), row(n[2], n[3]), at: 0, seconds: n.count > 4 ? n[4] : 0.4)
+  case "pinch" where n.count == 4 || n.count == 5:
+    guard n[2] > 0, n[3] > 0 else { fail("The circle's sizes have to be above 0.") }
+    moves(ring(n[0], n[1], n[2]), ring(n[0], n[1], n[3]), at: 0, seconds: n.count > 4 ? n[4] : 0.6)
+  default:
+    fail(usage)
+  }
+  guard shapes.joined().allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else {
+    fail("Every finger has to stay on the screen. Move the centre in, or make the gesture smaller.")
+  }
+  let toDigitizer = touchPoints(device.udid, on: d)
+  fingerSteps(device.udid, d, steps.map { ($0.at, $0.phase, $0.points.map(toDigitizer)) })
   exit(0)
 }
 

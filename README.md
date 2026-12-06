@@ -84,6 +84,9 @@ cp .build/release/devicehubctl /usr/local/bin/
 | `devicehubctl <udid> drag <x1> <y1> <x2> <y2> [seconds]` | Drag from one point to another, 0.5 seconds unless you say otherwise |
 | `devicehubctl <udid> pinch <x> <y> <from> <to> [seconds]` | Pinch with two fingers level with each other, centred on `x y`. The gap between them goes from `from` to `to`, as fractions of the screenshot's width: `pinch 0.5 0.5 0.1 0.5` zooms in, `pinch 0.5 0.5 0.5 0.1` zooms out. 0.6 seconds unless you say otherwise |
 | `devicehubctl <udid> twofinger <ax> <ay> <bx> <by> <ax2> <ay2> <bx2> <by2> [seconds]` | Two fingers, one moving from `a` to `a2` and the other from `b` to `b2`, in straight lines over the same time: a two-finger pan, or a rotation (`twofinger 0.25 0.4 0.55 0.4 0.4 0.3 0.4 0.5` turns about 90° clockwise) |
+| `devicehubctl <udid> fingers <n> tap <x> <y> [times]` | Tap with 1 to 10 fingers at once, in a row 60 points apart centred on `x y`. `times` taps up to 5 times, 0.25 s apart. `fingers 3 tap 0.5 0.6` with a text field focused opens iOS's Undo/Cut/Copy/Paste bar |
+| `devicehubctl <udid> fingers <n> swipe <x1> <y1> <x2> <y2> [seconds]` | Swipe a row of fingers together from one centre to another, 0.4 seconds unless you say otherwise |
+| `devicehubctl <udid> fingers <n> pinch <x> <y> <from> <to> [seconds]` | Fingers evenly round a circle centred on `x y`, its width going from `from` to `to` as fractions of the screenshot's width: a three-finger pinch, or a five-finger one. 0.6 seconds unless you say otherwise |
 | `devicehubctl <udid> play <file\|-> [--t0 <epoch>]` | Run a timed script of touches and drags over one connection, so they land on one clock (a separate `touch` run takes 3 to 4 s). Lines are `<at> <x> <y> [hold]` or `<at> drag <x1> <y1> <x2> <y2> [seconds [rest]]`; `rest` holds still before the lift so a scroll doesn't fling. `--t0` starts the clock at an epoch, so a take can be split around other commands. Prints when each one lands |
 | `devicehubctl <udid> adjust "<label>" up\|down [times]` | Step a slider or adjustable control by its label, one VoiceOver step at a time |
 
@@ -223,6 +226,16 @@ On a Duo, touches go to whichever display is live, found by screenshotting both
 and taking the one that isn't black. `--display outer` or `--display inner`
 picks one instead.
 
+dtuhidd's digitizer message carries two points, which is what `pinch` and
+`twofinger` use. `fingers` goes another way for any number. A second helper
+runs inside the simulator, builds the touch as one HID event per finger under a
+hand event, and dispatches it as the display's own touchscreen: the
+`CoreDevice touchscreen(<id>)` service dtuhidd keeps for each display, found by
+the display's unique ID. backboardd then routes and maps it just as it does
+dtuhidd's touches, and points use the same frame, so `fingers` takes the same
+fractions and follows rotations the same way. It's built and cached like the
+hinge helper, on first use.
+
 Drags are a straight line at about 60 moves a second. They scroll lists and move
 the Split View divider. They don't turn Home Screen pages; `split` turns pages
 through accessibility instead.
@@ -257,10 +270,13 @@ Split View closes.
 - **Navigation bar buttons aren't in `tree`.** Edit, Done, Close and Cancel in
   a sheet's or popover's bar never reach DeviceHub's accessibility tree. Touch
   them at their place in a screenshot.
-- **Two fingers at most.** `pinch` and `twofinger` send two touches; everything
-  else sends one. dtuhidd's digitizer message has room for two points, no more.
-  Each finger of `twofinger` moves in a straight line, so a rotation's fingers
-  cut across the circle rather than following it.
+- **Straight lines only.** Each finger of `twofinger` and `fingers` moves in a
+  straight line, so a rotation's fingers cut across the circle rather than
+  following it, and `fingers` has no rotation of its own yet.
+- **`fingers` is checked on iOS 27.1.** It relies on dtuhidd's touchscreen
+  services being named after the display they belong to (`LCD`, and `LCD-1` for
+  the Duo's inner display). If a runtime names them differently, it stops with
+  "No touchscreen for display" rather than touching the wrong screen.
 - **Rotation is checked on some turns.** Touches were checked on the outer
   display at 0, 1 and 3 turns and on the inner display at 0 and 1. Upside down
   hasn't been checked.
